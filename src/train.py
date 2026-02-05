@@ -38,13 +38,14 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--dataset', type=str, default='us_hhs', help="Dataset string")
 ap.add_argument('--sim_mat', type=str, default='us_hhs-adj', help="adjacency matrix filename (*-adj.txt)")
 ap.add_argument('--n_layer', type=int, default=1, help="number of layers (default 1)") 
-ap.add_argument('--n_hidden', type=int, default=20, help="rnn hidden states (could be set as any value)") 
+ap.add_argument('--n_hidden', type=int, default=64, help="rnn hidden states (could be set as any value)") 
 
 ap.add_argument('--seed', type=int, default=42, help='random seed')
 
-ap.add_argument('--epochs', type=int, default=1500, help='number of epochs to train')
+ap.add_argument('--epochs', type=int, default=400, help='number of epochs to train')
 ap.add_argument('--lr', type=float, default=1e-3, help='initial learning rate')
-ap.add_argument('--weight_decay', type=float, default=5e-4, help='weight decay (L2 loss on parameters).')
+ap.add_argument('--momentum', type=float, default=0.9, help='momentum for SGD optimizer')
+ap.add_argument('--weight_decay', type=float, default=1e-5, help='weight decay (L2 loss on parameters).')
 ap.add_argument('--dropout', type=float, default=0.2, help='dropout rate usually 0.2-0.5.')
 
 
@@ -67,7 +68,7 @@ ap.add_argument('--window', type=int, default=20, help='')
 
 
 
-ap.add_argument('--horizon', type=int, default=1, help='leadtime default 1')
+ap.add_argument('--horizon', type=int, default=5, help='leadtime default 5')
 ap.add_argument('--save_dir', type=str,  default='save',help='dir path to save the final model')
 ap.add_argument('--gpu', type=int, default=2,  help='choose gpu 0-10')
 ap.add_argument('--lamda', type=float, default=0.01,  help='regularize params similarities of states')
@@ -78,6 +79,7 @@ ap.add_argument('--hidsp', type=int, default=15,  help='spatial dim')
 ap.add_argument('--epilambda', type=float, default=0.2, help='the weights of epidemiological loss')
 
 ap.add_argument('--cuda', action='store_true', default=True,  help='')
+ap.add_argument('--optimizer', type=str, default='sgd', choices=['sgd', 'adam'], help='optimizer type')
 
 
 
@@ -127,7 +129,10 @@ else:
 logger.info('model %s', model)
 if args.cuda:
     model.cuda()
-optimizer = torch.optim.Adam(filter(lambda p: p.requires_grad, model.parameters()), lr=args.lr, weight_decay=args.weight_decay)
+if args.optimizer == 'sgd':
+    optimizer = torch.optim.SGD(filter(lambda p: p.requires_grad, model.parameters()), lr=args.lr, momentum=args.momentum, weight_decay=args.weight_decay)
+else:
+    optimizer = torch.optim.Adam(filter(lambda p: p.requires_grad, model.parameters()), lr=args.lr, weight_decay=args.weight_decay)
 pytorch_total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 print('#params:',pytorch_total_params)
 
