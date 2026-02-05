@@ -16,3 +16,22 @@ Epidemiological forecasting is crucial for public health decision-making, yet ex
   year={2025}
 }
 ```
+
+## Code Structure Overview
+
+The implementation is organized under `src/` and focuses on training the EARTH model on epidemiological time-series data.
+
+- `src/train.py`: Main training/evaluation entrypoint (argument parsing, data loading, optimization loop, and metric reporting).
+- `src/models.py` and `src/GCDE.py`: Core model definitions, including EARTH-specific modules.
+- `src/vector_fields.py` and `src/layers.py`: Neural ODE / graph vector field components and shared neural layers.
+- `src/data.py`: Data loading and preprocessing utilities for supported datasets.
+- `src/controldiffeq/`: Controlled differential equation utilities (integration/interpolation helpers).
+- `src/run.sh` and `src/test.sh`: Convenience scripts for running training/evaluation.
+- `data/`: Input dataset files such as `us_hhs.txt` and its adjacency matrix `us_hhs-adj.txt`.
+
+Quick start:
+
+```bash
+cd src
+bash run.sh
+```
