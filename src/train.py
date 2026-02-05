@@ -80,6 +80,7 @@ ap.add_argument('--epilambda', type=float, default=0.2, help='the weights of epi
 
 ap.add_argument('--cuda', action='store_true', default=True,  help='')
 ap.add_argument('--optimizer', type=str, default='sgd', choices=['sgd', 'adam'], help='optimizer type')
+ap.add_argument('--grad_clip', type=float, default=5.0, help='max grad norm for clipping (<=0 to disable)')
 
 
 
@@ -190,6 +191,15 @@ def evaluate(data_loader, data, modelName, tag='val'):
     y_true_states = y_true_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min  
     y_pred_states = y_pred_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min  #(#n_samples, 47)
 
+    # numerical safety: prevent inf/nan overflow from breaking metrics
+    value_span = np.maximum(np.abs(data_loader.max - data_loader.min), 1.0)
+    lower_bound = data_loader.min - 20.0 * value_span
+    upper_bound = data_loader.max + 20.0 * value_span
+
+    y_true_states = np.nan_to_num(y_true_states, nan=0.0, posinf=upper_bound, neginf=lower_bound)
+    y_pred_states = np.nan_to_num(y_pred_states, nan=0.0, posinf=upper_bound, neginf=lower_bound)
+    y_pred_states = np.clip(y_pred_states, lower_bound, upper_bound)
+
     # print (y_true_states)
     # print (y_pred_states)
 
@@ -202,7 +212,15 @@ def evaluate(data_loader, data, modelName, tag='val'):
     pcc_tmp = []
     
     for k in range(data_loader.m):
-        pcc_tmp.append(pearsonr(y_true_states[:,k],y_pred_states[:,k])[0])
+        yt = y_true_states[:, k]
+        yp = y_pred_states[:, k]
+        if (not np.isfinite(yt).all()) or (not np.isfinite(yp).all()) or np.std(yt) < 1e-12 or np.std(yp) < 1e-12:
+            pcc_tmp.append(0.0)
+        else:
+            try:
+                pcc_tmp.append(pearsonr(yt, yp)[0])
+            except Exception:
+                pcc_tmp.append(0.0)
     pcc_states = np.mean(np.array(pcc_tmp)) 
     r2_states = np.mean(r2_score(y_true_states, y_pred_states, multioutput='raw_values'))
     var_states = np.mean(explained_variance_score(y_true_states, y_pred_states, multioutput='raw_values'))
@@ -216,7 +234,13 @@ def evaluate(data_loader, data, modelName, tag='val'):
 
     rmse = sqrt(mean_squared_error(y_true, y_pred))
     mae = mean_absolute_error(y_true, y_pred)
-    pcc = pearsonr(y_true,y_pred)[0]
+    if np.std(y_true) < 1e-12 or np.std(y_pred) < 1e-12:
+        pcc = 0.0
+    else:
+        try:
+            pcc = pearsonr(y_true, y_pred)[0]
+        except Exception:
+            pcc = 0.0
     r2 = r2_score(y_true, y_pred,multioutput='uniform_average') #variance_weighted 
     var = explained_variance_score(y_true, y_pred, multioutput='uniform_average')
     peak_mae = peak_error(y_true_states.copy(), y_pred_states.copy(), data_loader.peak_thold)
@@ -257,6 +281,10 @@ def train(data_loader, data, modelName, Lambda):
 
         if Y.size(0) == 1:
             Y = Y.view(-1)
+
+        if not torch.isfinite(results).all():
+            logger.warning('Non-finite model outputs detected. Skipping this batch.')
+            continue
         
         # --------------------------------------------
         # modified loss with epidemiological constrains
@@ -278,6 +306,8 @@ def train(data_loader, data, modelName, Lambda):
 
         torch.autograd.set_detect_anomaly(True)
         loss_train.backward()
+        if args.grad_clip > 0:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
         # loss_train.backward(retain_graph=True)
         optimizer.step()
 
