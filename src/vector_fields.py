@@ -277,6 +277,64 @@ class SIRGCN(MessagePassing):
 
 
 
+
+
+class ChebnetII_prop(nn.Module):
+    """Chebyshev polynomial graph propagation layer.
+
+    This implements K-order Chebyshev propagation over a symmetrically
+    normalized adjacency matrix built from ``edge_index``.
+    """
+
+    def __init__(self, K):
+        super().__init__()
+        self.K = K
+        self.temp = nn.Parameter(torch.Tensor(K + 1))
+        self.reset_parameters()
+
+    def reset_parameters(self):
+        bound = 1.0 / math.sqrt(self.K + 1)
+        self.temp.data.uniform_(-bound, bound)
+
+    def _build_norm_adj(self, edge_index, num_nodes, device, dtype):
+        adj = torch.zeros((num_nodes, num_nodes), device=device, dtype=dtype)
+        adj[edge_index[0], edge_index[1]] = 1.0
+        adj = adj + torch.eye(num_nodes, device=device, dtype=dtype)
+
+        deg = adj.sum(dim=-1)
+        deg_inv_sqrt = deg.pow(-0.5)
+        deg_inv_sqrt[torch.isinf(deg_inv_sqrt)] = 0.0
+        norm_adj = deg_inv_sqrt[:, None] * adj * deg_inv_sqrt[None, :]
+        return norm_adj
+
+    def _propagate(self, norm_adj, x):
+        if x.dim() == 2:
+            return norm_adj @ x
+        if x.dim() == 3:
+            return torch.einsum('nm,bmf->bnf', norm_adj, x)
+        raise ValueError(f"Unsupported x shape for ChebnetII_prop: {x.shape}")
+
+    def forward(self, x, edge_index):
+        num_nodes = x.size(-2)
+        norm_adj = self._build_norm_adj(edge_index, num_nodes, x.device, x.dtype)
+
+        tx_0 = x
+        out = self.temp[0] * tx_0
+
+        if self.K == 0:
+            return out
+
+        tx_1 = self._propagate(norm_adj, x)
+        out = out + self.temp[1] * tx_1
+
+        for k in range(2, self.K + 1):
+            tx_2 = 2.0 * self._propagate(norm_adj, tx_1) - tx_0
+            out = out + self.temp[k] * tx_2
+            tx_0, tx_1 = tx_1, tx_2
+
+        return out
+
+
 class ChebNetII(nn.Module):
     def __init__(self, num_features, hidden , K  = 6):
         super(ChebNetII, self).__init__()

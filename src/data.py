@@ -37,9 +37,10 @@ class DataBasicLoader(object):
     
         self.dtw_delta = self.num_nodes - 5
         
+        self.sem_mask = torch.ones(self.num_nodes, self.num_nodes)
         if args.cuda:
-            self.sem_mask = torch.ones(self.num_nodes, self.num_nodes).cuda()
-            sem_mask = self.dtw_matrix.argsort(axis=1)[:, :self.dtw_delta]
+            self.sem_mask = self.sem_mask.cuda()
+        sem_mask = self.dtw_matrix.argsort(axis=1)[:, :self.dtw_delta]
         for i in range(self.sem_mask.shape[0]):
             self.sem_mask[i][sem_mask[i]] = 0
             
