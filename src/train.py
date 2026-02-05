@@ -5,15 +5,6 @@ from __future__ import unicode_literals
 from __future__ import division
 from __future__ import print_function
 
-import debugpy
-try:
-    # 5678 is the default attach port in the VS Code debug configurations. Unless a host and port are specified, host defaults to 127.0.0.1
-    debugpy.listen(("localhost", 9501))
-    print("Waiting for debugger attach")
-    debugpy.wait_for_client()
-except Exception as e:
-    pass
-
 import os, itertools, random, argparse, time, datetime
 import numpy as np
 import random
@@ -39,8 +30,6 @@ import torch.nn as nn
 import os
 import matplotlib.pyplot as plt
 
-from PlotFunc import *
-
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s') # include timestamp
 
@@ -49,13 +38,14 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--dataset', type=str, default='us_hhs', help="Dataset string")
 ap.add_argument('--sim_mat', type=str, default='us_hhs-adj', help="adjacency matrix filename (*-adj.txt)")
 ap.add_argument('--n_layer', type=int, default=1, help="number of layers (default 1)") 
-ap.add_argument('--n_hidden', type=int, default=20, help="rnn hidden states (could be set as any value)") 
+ap.add_argument('--n_hidden', type=int, default=64, help="rnn hidden states (could be set as any value)") 
 
 ap.add_argument('--seed', type=int, default=42, help='random seed')
 
-ap.add_argument('--epochs', type=int, default=1500, help='number of epochs to train')
+ap.add_argument('--epochs', type=int, default=400, help='number of epochs to train')
 ap.add_argument('--lr', type=float, default=1e-3, help='initial learning rate')
-ap.add_argument('--weight_decay', type=float, default=5e-4, help='weight decay (L2 loss on parameters).')
+ap.add_argument('--momentum', type=float, default=0.9, help='momentum for SGD optimizer')
+ap.add_argument('--weight_decay', type=float, default=1e-5, help='weight decay (L2 loss on parameters).')
 ap.add_argument('--dropout', type=float, default=0.2, help='dropout rate usually 0.2-0.5.')
 
 
@@ -78,7 +68,7 @@ ap.add_argument('--window', type=int, default=20, help='')
 
 
 
-ap.add_argument('--horizon', type=int, default=1, help='leadtime default 1')
+ap.add_argument('--horizon', type=int, default=5, help='leadtime default 5')
 ap.add_argument('--save_dir', type=str,  default='save',help='dir path to save the final model')
 ap.add_argument('--gpu', type=int, default=2,  help='choose gpu 0-10')
 ap.add_argument('--lamda', type=float, default=0.01,  help='regularize params similarities of states')
@@ -89,6 +79,8 @@ ap.add_argument('--hidsp', type=int, default=15,  help='spatial dim')
 ap.add_argument('--epilambda', type=float, default=0.2, help='the weights of epidemiological loss')
 
 ap.add_argument('--cuda', action='store_true', default=True,  help='')
+ap.add_argument('--optimizer', type=str, default='sgd', choices=['sgd', 'adam'], help='optimizer type')
+ap.add_argument('--grad_clip', type=float, default=5.0, help='max grad norm for clipping (<=0 to disable)')
 
 
 
@@ -138,7 +130,10 @@ else:
 logger.info('model %s', model)
 if args.cuda:
     model.cuda()
-optimizer = torch.optim.Adam(filter(lambda p: p.requires_grad, model.parameters()), lr=args.lr, weight_decay=args.weight_decay)
+if args.optimizer == 'sgd':
+    optimizer = torch.optim.SGD(filter(lambda p: p.requires_grad, model.parameters()), lr=args.lr, momentum=args.momentum, weight_decay=args.weight_decay)
+else:
+    optimizer = torch.optim.Adam(filter(lambda p: p.requires_grad, model.parameters()), lr=args.lr, weight_decay=args.weight_decay)
 pytorch_total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 print('#params:',pytorch_total_params)
 
@@ -161,8 +156,9 @@ def evaluate(data_loader, data, modelName, tag='val'):
     y_true_mx = []
     for inputs in data_loader.get_batches(data, batch_size, False):
         X, Y, train_coeffs  = inputs[0], inputs[1], inputs[2]
-        X = X.cuda()
-        Y = Y.cuda()
+        if args.cuda:
+            X = X.cuda()
+            Y = Y.cuda()
         if modelName == "cola_gnn_epi":
             output, EpiOutput, _, _, _  = model(X)
         else: #666
@@ -195,6 +191,15 @@ def evaluate(data_loader, data, modelName, tag='val'):
     y_true_states = y_true_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min  
     y_pred_states = y_pred_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min  #(#n_samples, 47)
 
+    # numerical safety: prevent inf/nan overflow from breaking metrics
+    value_span = np.maximum(np.abs(data_loader.max - data_loader.min), 1.0)
+    lower_bound = data_loader.min - 20.0 * value_span
+    upper_bound = data_loader.max + 20.0 * value_span
+
+    y_true_states = np.nan_to_num(y_true_states, nan=0.0, posinf=upper_bound, neginf=lower_bound)
+    y_pred_states = np.nan_to_num(y_pred_states, nan=0.0, posinf=upper_bound, neginf=lower_bound)
+    y_pred_states = np.clip(y_pred_states, lower_bound, upper_bound)
+
     # print (y_true_states)
     # print (y_pred_states)
 
@@ -207,7 +212,15 @@ def evaluate(data_loader, data, modelName, tag='val'):
     pcc_tmp = []
     
     for k in range(data_loader.m):
-        pcc_tmp.append(pearsonr(y_true_states[:,k],y_pred_states[:,k])[0])
+        yt = y_true_states[:, k]
+        yp = y_pred_states[:, k]
+        if (not np.isfinite(yt).all()) or (not np.isfinite(yp).all()) or np.std(yt) < 1e-12 or np.std(yp) < 1e-12:
+            pcc_tmp.append(0.0)
+        else:
+            try:
+                pcc_tmp.append(pearsonr(yt, yp)[0])
+            except Exception:
+                pcc_tmp.append(0.0)
     pcc_states = np.mean(np.array(pcc_tmp)) 
     r2_states = np.mean(r2_score(y_true_states, y_pred_states, multioutput='raw_values'))
     var_states = np.mean(explained_variance_score(y_true_states, y_pred_states, multioutput='raw_values'))
@@ -221,7 +234,13 @@ def evaluate(data_loader, data, modelName, tag='val'):
 
     rmse = sqrt(mean_squared_error(y_true, y_pred))
     mae = mean_absolute_error(y_true, y_pred)
-    pcc = pearsonr(y_true,y_pred)[0]
+    if np.std(y_true) < 1e-12 or np.std(y_pred) < 1e-12:
+        pcc = 0.0
+    else:
+        try:
+            pcc = pearsonr(y_true, y_pred)[0]
+        except Exception:
+            pcc = 0.0
     r2 = r2_score(y_true, y_pred,multioutput='uniform_average') #variance_weighted 
     var = explained_variance_score(y_true, y_pred, multioutput='uniform_average')
     peak_mae = peak_error(y_true_states.copy(), y_pred_states.copy(), data_loader.peak_thold)
@@ -249,8 +268,9 @@ def train(data_loader, data, modelName, Lambda):
     
     for inputs in data_loader.get_batches(data, batch_size, True):
         X, Y, train_coeffs  = inputs[0], inputs[1], inputs[2]
-        X = X.cuda()
-        Y = Y.cuda()
+        if args.cuda:
+            X = X.cuda()
+            Y = Y.cuda()
     
         optimizer.zero_grad()
         
@@ -261,6 +281,10 @@ def train(data_loader, data, modelName, Lambda):
 
         if Y.size(0) == 1:
             Y = Y.view(-1)
+
+        if not torch.isfinite(results).all():
+            logger.warning('Non-finite model outputs detected. Skipping this batch.')
+            continue
         
         # --------------------------------------------
         # modified loss with epidemiological constrains
@@ -282,6 +306,8 @@ def train(data_loader, data, modelName, Lambda):
 
         torch.autograd.set_detect_anomaly(True)
         loss_train.backward()
+        if args.grad_clip > 0:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
         # loss_train.backward(retain_graph=True)
         optimizer.step()
 
@@ -431,11 +457,11 @@ def GetPrediction(model, data_loader, data, modelName, tag='Prediction'):
         NGMList = []
 
     for inputs in data_loader.get_batches(data, batch_size, False):
-        X, Y = inputs[0], inputs[1]
+        X, Y, train_coeffs = inputs[0], inputs[1], inputs[2]
         if modelName == 'cola_gnn_epi':
             output, EpiOutput, Beta, Gamma, NGMT  = model(X)
         else:
-            output, _  = model(X)
+            output, _ = model(data_loader.times, train_coeffs, X)
 
         X_true_mx.append(X)
         y_true_mx.append(Y.data.cpu())
@@ -456,7 +482,10 @@ def GetPrediction(model, data_loader, data, modelName, tag='Prediction'):
         NGMList = torch.cat(NGMList).numpy()
 
     # Restore data to real values
-    X_true_states = X_true_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min
+    X_true_np = X_true_mx.numpy()
+    if X_true_np.ndim == 4 and X_true_np.shape[-1] > 1:
+        X_true_np = X_true_np[..., 1]
+    X_true_states = X_true_np * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min
     y_true_states = y_true_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min
     y_pred_states = y_pred_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min  #(#n_samples, 47)
 
@@ -476,18 +505,16 @@ def GetPrediction(model, data_loader, data, modelName, tag='Prediction'):
 
 
 # plot trends of predicted case and real case
-X_true, y_true, y_pred, BetaList, GammaList, NGMList = GetPrediction(model, data_loader, data_loader.test, args.model, tag='Prediction')
-save_dir = './Figures/%s/' % (log_token)
-if not os.path.exists(save_dir):
-    os.makedirs(save_dir)
+if args.model == 'cola_gnn_epi':
+    from PlotFunc import PlotPredictionTrends, PlotTrends
 
-PlotPredictionTrends(y_true.T, y_pred.T, save_dir)
-# PlotParameters(BetaList.T, GammaList.T, save_dir)
+    X_true, y_true, y_pred, BetaList, GammaList, NGMList = GetPrediction(model, data_loader, data_loader.test, args.model, tag='Prediction')
+    save_dir = './Figures/%s/' % (log_token)
+    if not os.path.exists(save_dir):
+        os.makedirs(save_dir)
 
-PlotTrends(X_true.transpose(2, 0, 1), y_true.T, y_pred.T, save_dir, args.horizon)
-
-# Type = "Next Generation Matrix"
-# SaveName = "NGM"
-# # PlotEachMatrix(NGMList, Type, SaveName, save_dir)
-# PlotAllMatrices(NGMList, Type, SaveName, save_dir)
+    PlotPredictionTrends(y_true.T, y_pred.T, save_dir)
+    PlotTrends(X_true.transpose(2, 0, 1), y_true.T, y_pred.T, save_dir, args.horizon)
+else:
+    X_true, y_true, y_pred = GetPrediction(model, data_loader, data_loader.test, args.model, tag='Prediction')
 

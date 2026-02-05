@@ -16,7 +16,6 @@ import torch.nn.functional as F
 from utils import *
 from torch_geometric.utils import degree, sort_edge_index
 
-from mamba_ssm import Mamba
 from torch import Tensor
 from typing import List
 
@@ -251,6 +250,8 @@ class SIR_mamba(torch.nn.Module):
         #############################################
         # Define Layer Norm
         self.batch_norm = nn.BatchNorm1d(self.feature_size)
+
+        from mamba_ssm import Mamba
 
         self.self_attn = Mamba(d_model=self.feature_size, # Model dimension d_model
         d_state=8,  # SSM state expansion factor
