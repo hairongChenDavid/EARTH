@@ -14,8 +14,6 @@ from utils import *
 from torch.autograd import Variable
 import sys
 
-from vmamba import CrossMambaFusionBlock,ConcatMambaFusionBlock
-from mamba_ssm import Mamba
 
 import torch.fft as fft
 import math
@@ -106,8 +104,8 @@ class earth_epi(nn.Module):
         from torch_geometric.utils import dense_to_sparse
         
         edge_index, _ = dense_to_sparse(data.orig_adj)
-        self.edge_index = edge_index.cuda()
-        data.edge_index = edge_index.cuda()
+        self.edge_index = edge_index.cuda() if args.cuda else edge_index
+        data.edge_index = self.edge_index
         
         self.o_adj = data.orig_adj
         if args.cuda:
@@ -185,7 +183,7 @@ class earth_epi(nn.Module):
         
         self.dtw = data.sem_mask
         edge_index, _ = dense_to_sparse(self.dtw)
-        self.dtw_edge =  edge_index.cuda()  
+        self.dtw_edge = edge_index.cuda() if args.cuda else edge_index
         
         self.vector_field_g.dtw_edge = self.dtw_edge
         
@@ -206,10 +204,11 @@ class earth_epi(nn.Module):
         
         self.vector_field_g.fused_orig_adj = A_new
         
-        self.vector_field_g.fused_adj = sparse_mx_to_torch_sparse_tensor(normalize_adj2(A_new.cpu().numpy())).to_dense().cuda()
-        
+        fused_adj = sparse_mx_to_torch_sparse_tensor(normalize_adj2(A_new.cpu().numpy())).to_dense()
+        self.vector_field_g.fused_adj = fused_adj.cuda() if args.cuda else fused_adj
 
-        self.vector_field_g.dtw_norm = sparse_mx_to_torch_sparse_tensor(normalize_adj2(self.dtw.fill_diagonal_(1).cpu().numpy())).to_dense().cuda()
+        dtw_norm = sparse_mx_to_torch_sparse_tensor(normalize_adj2(self.dtw.fill_diagonal_(1).cpu().numpy())).to_dense()
+        self.vector_field_g.dtw_norm = dtw_norm.cuda() if args.cuda else dtw_norm
         
         self.vector_field_g.edge = self.edge_index
         
@@ -235,7 +234,8 @@ class earth_epi(nn.Module):
             feat: [batch, window, dim, m]
         Returns: (batch, m)
         ''' 
-        times = times.cuda()
+        if X.is_cuda:
+            times = times.cuda()
         spline = controldiffeq.NaturalCubicSpline(times, coeffs)
         
         if self.init_type == 'fc':

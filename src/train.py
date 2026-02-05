@@ -5,15 +5,6 @@ from __future__ import unicode_literals
 from __future__ import division
 from __future__ import print_function
 
-import debugpy
-try:
-    # 5678 is the default attach port in the VS Code debug configurations. Unless a host and port are specified, host defaults to 127.0.0.1
-    debugpy.listen(("localhost", 9501))
-    print("Waiting for debugger attach")
-    debugpy.wait_for_client()
-except Exception as e:
-    pass
-
 import os, itertools, random, argparse, time, datetime
 import numpy as np
 import random
@@ -38,8 +29,6 @@ from tensorboardX import SummaryWriter
 import torch.nn as nn
 import os
 import matplotlib.pyplot as plt
-
-from PlotFunc import *
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s') # include timestamp
@@ -161,8 +150,9 @@ def evaluate(data_loader, data, modelName, tag='val'):
     y_true_mx = []
     for inputs in data_loader.get_batches(data, batch_size, False):
         X, Y, train_coeffs  = inputs[0], inputs[1], inputs[2]
-        X = X.cuda()
-        Y = Y.cuda()
+        if args.cuda:
+            X = X.cuda()
+            Y = Y.cuda()
         if modelName == "cola_gnn_epi":
             output, EpiOutput, _, _, _  = model(X)
         else: #666
@@ -249,8 +239,9 @@ def train(data_loader, data, modelName, Lambda):
     
     for inputs in data_loader.get_batches(data, batch_size, True):
         X, Y, train_coeffs  = inputs[0], inputs[1], inputs[2]
-        X = X.cuda()
-        Y = Y.cuda()
+        if args.cuda:
+            X = X.cuda()
+            Y = Y.cuda()
     
         optimizer.zero_grad()
         
@@ -431,11 +422,11 @@ def GetPrediction(model, data_loader, data, modelName, tag='Prediction'):
         NGMList = []
 
     for inputs in data_loader.get_batches(data, batch_size, False):
-        X, Y = inputs[0], inputs[1]
+        X, Y, train_coeffs = inputs[0], inputs[1], inputs[2]
         if modelName == 'cola_gnn_epi':
             output, EpiOutput, Beta, Gamma, NGMT  = model(X)
         else:
-            output, _  = model(X)
+            output, _ = model(data_loader.times, train_coeffs, X)
 
         X_true_mx.append(X)
         y_true_mx.append(Y.data.cpu())
@@ -456,7 +447,10 @@ def GetPrediction(model, data_loader, data, modelName, tag='Prediction'):
         NGMList = torch.cat(NGMList).numpy()
 
     # Restore data to real values
-    X_true_states = X_true_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min
+    X_true_np = X_true_mx.numpy()
+    if X_true_np.ndim == 4 and X_true_np.shape[-1] > 1:
+        X_true_np = X_true_np[..., 1]
+    X_true_states = X_true_np * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min
     y_true_states = y_true_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min
     y_pred_states = y_pred_mx.numpy() * (data_loader.max - data_loader.min ) * 1.0 + data_loader.min  #(#n_samples, 47)
 
@@ -476,18 +470,16 @@ def GetPrediction(model, data_loader, data, modelName, tag='Prediction'):
 
 
 # plot trends of predicted case and real case
-X_true, y_true, y_pred, BetaList, GammaList, NGMList = GetPrediction(model, data_loader, data_loader.test, args.model, tag='Prediction')
-save_dir = './Figures/%s/' % (log_token)
-if not os.path.exists(save_dir):
-    os.makedirs(save_dir)
+if args.model == 'cola_gnn_epi':
+    from PlotFunc import PlotPredictionTrends, PlotTrends
 
-PlotPredictionTrends(y_true.T, y_pred.T, save_dir)
-# PlotParameters(BetaList.T, GammaList.T, save_dir)
+    X_true, y_true, y_pred, BetaList, GammaList, NGMList = GetPrediction(model, data_loader, data_loader.test, args.model, tag='Prediction')
+    save_dir = './Figures/%s/' % (log_token)
+    if not os.path.exists(save_dir):
+        os.makedirs(save_dir)
 
-PlotTrends(X_true.transpose(2, 0, 1), y_true.T, y_pred.T, save_dir, args.horizon)
-
-# Type = "Next Generation Matrix"
-# SaveName = "NGM"
-# # PlotEachMatrix(NGMList, Type, SaveName, save_dir)
-# PlotAllMatrices(NGMList, Type, SaveName, save_dir)
+    PlotPredictionTrends(y_true.T, y_pred.T, save_dir)
+    PlotTrends(X_true.transpose(2, 0, 1), y_true.T, y_pred.T, save_dir, args.horizon)
+else:
+    X_true, y_true, y_pred = GetPrediction(model, data_loader, data_loader.test, args.model, tag='Prediction')
 
